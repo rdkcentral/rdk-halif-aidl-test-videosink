@@ -128,13 +128,10 @@ public:
     void run ();
     bool getSinkPropertyInt(videosink::Property property, int32_t& outValue);
 
-    /* Optional (off by default): run() pauses the clock (playback rate 0.0) when it has queued the last frame,
-     * so the picture stays on the video plane until resumePlayback(). Used by planecontrol to change plane
-     * properties and ask the user about a still picture.
-     * Call enablePauseOnLastFrame() before run(), and always call resumePlayback() afterwards: run() waits for it.
-     * Needs the sink's own clock (isClockInUse false). */
+    /* Optional (off by default): run() pauses on the last frame until resumePlayback(), so planecontrol can ask
+     * the user about a picture that stays on the screen. Call enablePauseOnLastFrame() before run(), and always
+     * call resumePlayback() afterwards. Needs the sink's own clock (isClockInUse false). */
     void enablePauseOnLastFrame() { mPauseOnLastFrame = true; }
-    /* Returns true once the playback is paused, false if run() ended without pausing or on timeout */
     bool waitUntilPaused(std::chrono::milliseconds timeout);
     void resumePlayback();
 
@@ -168,7 +165,6 @@ private:
     std::condition_variable mPauseCv;
     bool mPaused = false;
     bool mResumeRequested = false;
-    bool mRunEnded = false;
 
     void pauseUntilResumed();
     float getBytesPerPixelMultiplier(const std::string& basePixelFormat, int colorDepth) const;

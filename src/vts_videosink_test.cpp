@@ -63,7 +63,6 @@
  */
 
 #include "vts_videosink_test.h"
-#include <algorithm>
 
 #define MAX_FRAME_WAIT_TIME 500  /* ms — timeout for decoded frame output (must survive flush gaps), same as audiosink */
 #define MAX_RETRY_COUNT 5        /* Maximum number of retries for waiting frames */
@@ -501,16 +500,13 @@ bool VideoSinkTest::validateSinkBackPressure(int64_t bufferHandle, int64_t pts, 
 bool VideoSinkTest::waitUntilPaused(std::chrono::milliseconds timeout)
 {
     std::unique_lock<std::mutex> lock(mPauseMutex);
-    mPauseCv.wait_for(lock, timeout, [this] { return mPaused || mRunEnded; });
-    return mPaused;
+    return mPauseCv.wait_for(lock, timeout, [this] { return mPaused; });
 }
 
 void VideoSinkTest::resumePlayback()
 {
-    {
-        std::lock_guard<std::mutex> lock(mPauseMutex);
-        mResumeRequested = true;
-    }
+    std::lock_guard<std::mutex> lock(mPauseMutex);
+    mResumeRequested = true;
     mPauseCv.notify_all();
 }
 
@@ -518,35 +514,18 @@ void VideoSinkTest::resumePlayback()
 void VideoSinkTest::pauseUntilResumed()
 {
     AVCLOCK_SET_PLAYBACK_RATE_SUCCESS(mClock, mClockController, 0.0, true);
-    UT_LOG_INFO("[SinkID: %d] Playback paused on the last frame", mSinkId.value);
     {
         std::unique_lock<std::mutex> lock(mPauseMutex);
         mPaused = true;
         mPauseCv.notify_all();
         mPauseCv.wait(lock, [this] { return mResumeRequested; });
-        mPaused = false;
     }
-    UT_LOG_INFO("[SinkID: %d] Playback resumed", mSinkId.value);
     AVCLOCK_SET_PLAYBACK_RATE_SUCCESS(mClock, mClockController, 1.0, true);
 }
 
 /* rdk-halif-aidl 0.23.0: the mode is selected by the vendor and read from the decoder on the first frame */
 void VideoSinkTest::run()
 {
-    /* Wakes up waitUntilPaused() however run() ends */
-    struct RunEndedGuard
-    {
-        VideoSinkTest& test;
-        ~RunEndedGuard()
-        {
-            {
-                std::lock_guard<std::mutex> lock(test.mPauseMutex);
-                test.mRunEnded = true;
-            }
-            test.mPauseCv.notify_all();
-        }
-    } runEndedGuard{*this};
-
     try
     {
         /*Reset the Flush, EOS, Underflow and Resume Counts*/
@@ -576,13 +555,7 @@ void VideoSinkTest::run()
         const int32_t expectedDecoderEos = (mTestConfiguration.eosPts >= 0 &&
             mTestConfiguration.eosPts != std::get<1>(mTestConfiguration.frameDetails.back())) ? 2 : 1;
 
-        // Frames come from the decoder in display order, so the highest PTS is the last frame
-        int64_t lastFramePts = -1;
-        for (const auto& frame : mTestConfiguration.frameDetails)
-        {
-            lastFramePts = std::max(lastFramePts, std::get<1>(frame));
-        }
-
+        bool allFramesQueued = true;
         while (true)
         {
             if (!mDecoderControllerListener->getNextFrame(decodedFrame, std::chrono::milliseconds(MAX_FRAME_WAIT_TIME)))
@@ -705,12 +678,8 @@ void VideoSinkTest::run()
 
             if (!queueDecodedFrameIfNonTunnel(decodedFrame, operationalMode, metadata, frameDurationMs))
             {
+                allFramesQueued = false;
                 break;
-            }
-
-            if (mPauseOnLastFrame && !mIsClockInUse && pts == lastFramePts)
-            {
-                pauseUntilResumed();
             }
 
             /* Check for end-of-stream (both modes: the client signals EOS to the sink, then flushes) */
@@ -746,6 +715,11 @@ void VideoSinkTest::run()
                 /* To queue the frames after EOS, flush the video sink */
                 VIDEOSINK_FLUSH_SUCCESS(mVideoSinkController, true);
             }
+        }
+
+        if (mPauseOnLastFrame && !mIsClockInUse && allFramesQueued)
+        {
+            pauseUntilResumed();
         }
 
         /* Signal EOS, exptected EOS PTS callback is at mSignalEOSPTS */
