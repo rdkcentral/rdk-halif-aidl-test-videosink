@@ -497,6 +497,46 @@ bool VideoSinkTest::validateSinkBackPressure(int64_t bufferHandle, int64_t pts, 
     return queueAgainSucess;
 }
 
+/* Called before run() starts on its thread: clear the pause state here, not in run(), so a resumePlayback() sent
+ * before run() reaches the pause is kept and the pause returns at once */
+void VideoSinkTest::enablePauseOnLastFrame()
+{
+    std::lock_guard<std::mutex> lock(mPauseMutex);
+    mPauseOnLastFrame = true;
+    mPaused = false;
+    mResumeRequested = false;
+}
+
+bool VideoSinkTest::waitUntilPaused(std::chrono::milliseconds timeout)
+{
+    std::unique_lock<std::mutex> lock(mPauseMutex);
+    return mPauseCv.wait_for(lock, timeout, [this] { return mPaused; });
+}
+
+void VideoSinkTest::resumePlayback()
+{
+    std::lock_guard<std::mutex> lock(mPauseMutex);
+    mResumeRequested = true;
+    mPauseCv.notify_all();
+}
+
+/* Called after onEndOfStream(), so the final frame has been presented.
+ * IAVClockController: rate 0.0 pauses the playback and the last displayed frame is held on the video plane */
+void VideoSinkTest::pauseUntilResumed()
+{
+    AVCLOCK_SET_PLAYBACK_RATE_SUCCESS(mClock, mClockController, 0.0, true);
+    {
+        std::unique_lock<std::mutex> lock(mPauseMutex);
+        mPaused = true;
+        mPauseCv.notify_all();
+        mPauseCv.wait(lock, [this] { return mResumeRequested; });
+        /* Consume the resume request so a later pause on this instance is not skipped */
+        mPaused = false;
+        mResumeRequested = false;
+    }
+    AVCLOCK_SET_PLAYBACK_RATE_SUCCESS(mClock, mClockController, 1.0, true);
+}
+
 /* rdk-halif-aidl 0.23.0: the mode is selected by the vendor and read from the decoder on the first frame */
 void VideoSinkTest::run()
 {
@@ -529,6 +569,7 @@ void VideoSinkTest::run()
         const int32_t expectedDecoderEos = (mTestConfiguration.eosPts >= 0 &&
             mTestConfiguration.eosPts != std::get<1>(mTestConfiguration.frameDetails.back())) ? 2 : 1;
 
+        bool allFramesQueued = true;
         while (true)
         {
             if (!mDecoderControllerListener->getNextFrame(decodedFrame, std::chrono::milliseconds(MAX_FRAME_WAIT_TIME)))
@@ -651,6 +692,7 @@ void VideoSinkTest::run()
 
             if (!queueDecodedFrameIfNonTunnel(decodedFrame, operationalMode, metadata, frameDurationMs))
             {
+                allFramesQueued = false;
                 break;
             }
 
@@ -700,6 +742,13 @@ void VideoSinkTest::run()
               mVideoSinkEventListener->getEosPTS().size() < expectedSinkEos); waitedMs += 10)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        /* EOS is signalled while the final frame is still queued (so the sink reports its PTS, not UNDEFINED_TIME);
+         * onEndOfStream() above means it has been presented, so pause on it now and tear down only after resume */
+        if (mPauseOnLastFrame && !mIsClockInUse && allFramesQueued)
+        {
+            pauseUntilResumed();
         }
 
         validateCallbacks();

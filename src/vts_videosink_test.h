@@ -67,6 +67,8 @@
 
 #include <thread>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <ut.h>
 #include <set>
 #include <inttypes.h>
@@ -126,6 +128,13 @@ public:
     void run ();
     bool getSinkPropertyInt(videosink::Property property, int32_t& outValue);
 
+    /* Optional (off by default): run() pauses on the last frame until resumePlayback(), so planecontrol can ask
+     * the user about a picture that stays on the screen. Call enablePauseOnLastFrame() before run(), and always
+     * call resumePlayback() afterwards. Needs the sink's own clock (isClockInUse false). */
+    void enablePauseOnLastFrame();
+    bool waitUntilPaused(std::chrono::milliseconds timeout);
+    void resumePlayback();
+
 private:
     IVideoSink::Id mSinkId;
     sp<IVideoSink> mSinkHandle;
@@ -151,6 +160,13 @@ private:
     int64_t mSignalEOSPTS;
     int32_t mFrameCount;
 
+    bool mPauseOnLastFrame = false;
+    std::mutex mPauseMutex;
+    std::condition_variable mPauseCv;
+    bool mPaused = false;
+    bool mResumeRequested = false;
+
+    void pauseUntilResumed();
     float getBytesPerPixelMultiplier(const std::string& basePixelFormat, int colorDepth) const;
     PixelFormat getPixelFormatEnum(const std::string& basePixelFormat);
     void setupClock();
