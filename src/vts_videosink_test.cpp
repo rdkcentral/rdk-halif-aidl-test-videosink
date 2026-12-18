@@ -497,6 +497,16 @@ bool VideoSinkTest::validateSinkBackPressure(int64_t bufferHandle, int64_t pts, 
     return queueAgainSucess;
 }
 
+/* Called before run() starts on its thread: clear the pause state here, not in run(), so a resumePlayback() sent
+ * before run() reaches the pause is kept and the pause returns at once */
+void VideoSinkTest::enablePauseOnLastFrame()
+{
+    std::lock_guard<std::mutex> lock(mPauseMutex);
+    mPauseOnLastFrame = true;
+    mPaused = false;
+    mResumeRequested = false;
+}
+
 bool VideoSinkTest::waitUntilPaused(std::chrono::milliseconds timeout)
 {
     std::unique_lock<std::mutex> lock(mPauseMutex);
@@ -510,29 +520,10 @@ void VideoSinkTest::resumePlayback()
     mPauseCv.notify_all();
 }
 
-/* Queued frames may still be buffered in the sink: wait until the clock (VIDEO_MASTER) reaches the last queued PTS,
- * so the frame held by the pause is the final one. On timeout, log and pause anyway so the test never hangs. */
-void VideoSinkTest::waitForLastFramePresented(int64_t lastPtsNs, std::chrono::milliseconds timeout)
+/* Called after onEndOfStream(), so the final frame has been presented.
+ * IAVClockController: rate 0.0 pauses the playback and the last displayed frame is held on the video plane */
+void VideoSinkTest::pauseUntilResumed()
 {
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
-    std::optional<ClockTime> clockTime;
-    while (std::chrono::steady_clock::now() < deadline)
-    {
-        if (mClockController->getCurrentClockTime(&clockTime).isOk() && clockTime.has_value() &&
-            clockTime->clockTimeNs >= lastPtsNs)
-        {
-            return;
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    }
-    UT_LOG_WARNING("[SinkID: %d] Last frame (PTS %lld) not presented within %lld ms, pausing anyway",
-                   mSinkId.value, static_cast<long long>(lastPtsNs), static_cast<long long>(timeout.count()));
-}
-
-/* IAVClockController: rate 0.0 pauses the playback and the last displayed frame is held on the video plane */
-void VideoSinkTest::pauseUntilResumed(int64_t lastPtsNs, std::chrono::milliseconds timeout)
-{
-    waitForLastFramePresented(lastPtsNs, timeout);
     AVCLOCK_SET_PLAYBACK_RATE_SUCCESS(mClock, mClockController, 0.0, true);
     {
         std::unique_lock<std::mutex> lock(mPauseMutex);
@@ -562,12 +553,6 @@ void VideoSinkTest::run()
         mVideoSinkEventListener->resetEos();
         mVideoSinkControlListener->resetFlushComplete();
         mVideoSinkEventListener->resetFlushComplete();
-        {
-            /* Drop a pause/resume state left by an earlier run() on this instance */
-            std::lock_guard<std::mutex> lock(mPauseMutex);
-            mPaused = false;
-            mResumeRequested = false;
-        }
 
         setupVideoSink();
 
@@ -746,13 +731,6 @@ void VideoSinkTest::run()
             }
         }
 
-        if (mPauseOnLastFrame && !mIsClockInUse && allFramesQueued)
-        {
-            /* Timeout: clip length plus 1 s margin */
-            pauseUntilResumed(mSignalEOSPTS,
-                              std::chrono::milliseconds(static_cast<int64_t>(mFrameCount) * frameDurationMs + 1000));
-        }
-
         /* Signal EOS, exptected EOS PTS callback is at mSignalEOSPTS */
         VIDEOSINK_SIGNAL_EOS_SUCCESS(mVideoSinkController);
 
@@ -764,6 +742,13 @@ void VideoSinkTest::run()
               mVideoSinkEventListener->getEosPTS().size() < expectedSinkEos); waitedMs += 10)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+
+        /* EOS is signalled while the final frame is still queued (so the sink reports its PTS, not UNDEFINED_TIME);
+         * onEndOfStream() above means it has been presented, so pause on it now and tear down only after resume */
+        if (mPauseOnLastFrame && !mIsClockInUse && allFramesQueued)
+        {
+            pauseUntilResumed();
         }
 
         validateCallbacks();
