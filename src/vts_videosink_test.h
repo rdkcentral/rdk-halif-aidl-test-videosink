@@ -69,6 +69,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <ut.h>
 #include <set>
 #include <inttypes.h>
@@ -166,7 +167,8 @@ private:
     bool mPaused = false;
     bool mResumeRequested = false;
 
-    void pauseUntilResumed();
+    void waitForLastFramePresented(int64_t lastPtsNs, std::chrono::milliseconds timeout);
+    void pauseUntilResumed(int64_t lastPtsNs, std::chrono::milliseconds timeout);
     float getBytesPerPixelMultiplier(const std::string& basePixelFormat, int colorDepth) const;
     PixelFormat getPixelFormatEnum(const std::string& basePixelFormat);
     void setupClock();
