@@ -241,6 +241,11 @@ void VideoSinkTest::copyMetaData(const videodecoder::FrameMetadata& src, videode
     dst.source = src.source;
 }
 
+void VideoSinkTest::allowPresentationLossDuringPlaneSwap()
+{
+    mAllowPresentationLossDuringPlaneSwap = true;
+}
+
 void VideoSinkTest::validateCallbacks()
 {
     if (!mIsClockInUse)
@@ -365,6 +370,13 @@ void VideoSinkTest::validateMetrics()
             if(mTestConfiguration.flushPts >= 0 || mTestConfiguration.eosPts >= 0) // flush or EOS+flush may reset counts
             {
                 UT_ASSERT_TRUE(framesPresented <= actualFramesPresented);
+            }
+            else if (mAllowPresentationLossDuringPlaneSwap)
+            {
+                UT_ASSERT_TRUE(framesPresented > 0)
+                    << "No frames were presented during the plane swap";
+                UT_ASSERT_TRUE(framesPresented <= actualFramesPresented)
+                    << "Frames presented cannot exceed eligible received frames";
             }
             else
             {
