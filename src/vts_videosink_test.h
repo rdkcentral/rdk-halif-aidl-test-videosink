@@ -132,6 +132,7 @@ public:
      * the user about a picture that stays on the screen. Call enablePauseOnLastFrame() before run(), and always
      * call resumePlayback() afterwards. Needs the sink's own clock (isClockInUse false). */
     void enablePauseOnLastFrame();
+    void allowPresentationLossDuringPlaneSwap();
     bool waitUntilPaused(std::chrono::milliseconds timeout);
     void resumePlayback();
 
@@ -161,6 +162,7 @@ private:
     int32_t mFrameCount;
 
     bool mPauseOnLastFrame = false;
+    bool mAllowPresentationLossDuringPlaneSwap = false;
     std::mutex mPauseMutex;
     std::condition_variable mPauseCv;
     bool mPaused = false;
